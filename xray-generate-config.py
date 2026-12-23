@@ -114,25 +114,60 @@ def log_error(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def _migrate_ws_host(ob: dict) -> None:
+def migrate_stream_settings(ob: dict) -> None:
     """
-    Подписка иногда кладёт Host в устаревший wsSettings.headers.Host.
-    По документации приоритет wsSettings: host > headers > address,
-    поэтому переносим значение в host и убираем опустевший headers.
+    Приводит streamSettings подписки к актуальному Xray 26.12.22+:
+      - удаляет tlsSettings.allowInsecure (поле удалено);
+      - wsSettings/httpupgradeSettings.headers.Host -> independent host;
+      - xhttpSettings.host массив -> строка;
+      - старый транспорт http/h2 -> xhttp stream-one.
     """
-    ws = ob.get("streamSettings", {}).get("wsSettings")
-    if not isinstance(ws, dict):
+    stream = ob.get("streamSettings")
+    if not isinstance(stream, dict):
         return
 
-    headers = ws.get("headers")
-    if not isinstance(headers, dict):
-        return
+    tls = stream.get("tlsSettings")
+    if isinstance(tls, dict):
+        tls.pop("allowInsecure", None)
 
-    host = headers.pop("Host", None) or headers.pop("host", None)
-    if host and not ws.get("host"):
-        ws["host"] = host
-    if not headers:
-        ws.pop("headers", None)
+    for key in ("wsSettings", "httpupgradeSettings"):
+        ws = stream.get(key)
+        if not isinstance(ws, dict):
+            continue
+        headers = ws.get("headers")
+        if not isinstance(headers, dict):
+            continue
+        for hkey in list(headers):
+            if hkey.lower() == "host":
+                host = headers.pop(hkey)
+                if host and not ws.get("host"):
+                    ws["host"] = str(host)
+        if not headers:
+            ws.pop("headers", None)
+
+    xhttp = stream.get("xhttpSettings")
+    if isinstance(xhttp, dict) and isinstance(xhttp.get("host"), list):
+        hosts = xhttp["host"]
+        xhttp["host"] = str(hosts[0]) if hosts else ""
+
+    net_key = "method" if "method" in stream else "network"
+    net = stream.get(net_key)
+    if isinstance(net, str) and net.lower() in ("http", "h2", "http2"):
+        stream[net_key] = "xhttp"
+        old_http = stream.pop("httpSettings", None)
+        xhttp = stream.get("xhttpSettings")
+        if not isinstance(xhttp, dict):
+            xhttp = {}
+            stream["xhttpSettings"] = xhttp
+        if isinstance(old_http, dict):
+            if old_http.get("path") and not xhttp.get("path"):
+                xhttp["path"] = old_http["path"]
+            old_host = old_http.get("host")
+            if isinstance(old_host, list):
+                old_host = old_host[0] if old_host else None
+            if old_host and not xhttp.get("host"):
+                xhttp["host"] = str(old_host)
+        xhttp.setdefault("mode", "stream-one")
 
 
 def flatten_outbound_settings(settings) -> dict:
@@ -185,7 +220,7 @@ def normalize_outbound(ob: dict) -> dict:
     ob["streamSettings"]["sockopt"]["tcpKeepAliveInterval"] = setting(
         "xray.tcp_keepalive_interval", DEFAULT_TCP_KEEPALIVE_INTERVAL)
 
-    _migrate_ws_host(ob)
+    migrate_stream_settings(ob)
 
     # Плоский формат settings (Xray 26.12.22+)
     ob["settings"] = flatten_outbound_settings(ob.get("settings", {}))
@@ -701,9 +736,16 @@ def _default_direct_outbound() -> dict:
 
 def _default_block_outbound() -> dict:
     return {
-        "protocol": "blackhole",
+        "protocol": "freedom",
         "tag": "block",
-        "settings": {"response": {"type": "http"}}
+        "settings": {
+            "firewall": [
+                {
+                    "action": "block",
+                    "reply": {"type": "http"}
+                }
+            ]
+        }
     }
 
 def write_config(cfg: dict, output_path: str) -> None:
