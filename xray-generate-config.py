@@ -135,6 +135,39 @@ def _migrate_ws_host(ob: dict) -> None:
         ws.pop("headers", None)
 
 
+def flatten_outbound_settings(settings) -> dict:
+    """
+    Xray 26.12.22+ удалил вложенные settings outbound'ов:
+      VLESS/VMess: settings.vnext -> address/port/id/... в settings
+      Trojan/Shadowsocks: settings.servers -> address/port/... в settings
+    """
+    if not isinstance(settings, dict):
+        return settings
+
+    if isinstance(settings.get("vnext"), list) and settings["vnext"]:
+        first = settings["vnext"][0] or {}
+        users = first.get("users") or [{}]
+        user = users[0] if isinstance(users[0], dict) else {}
+        flat = {"address": first.get("address", ""), "port": first.get("port", 443)}
+        for key, value in user.items():
+            if value not in (None, ""):
+                flat[key] = value
+        for key, value in settings.items():
+            if key not in ("vnext", "servers"):
+                flat.setdefault(key, value)
+        return flat
+
+    if isinstance(settings.get("servers"), list) and settings["servers"]:
+        first = settings["servers"][0] or {}
+        flat = dict(first)
+        for key, value in settings.items():
+            if key not in ("vnext", "servers"):
+                flat.setdefault(key, value)
+        return flat
+
+    return settings
+
+
 def normalize_outbound(ob: dict) -> dict:
     """
     Дополняет outbound из подписки недостающими полями.
@@ -154,10 +187,18 @@ def normalize_outbound(ob: dict) -> dict:
 
     _migrate_ws_host(ob)
 
-    # Отключаем mux (не нужен для TProxy)
-    if "mux" not in ob:
-        ob["mux"] = {}
-    ob["mux"]["enabled"] = False
+    # Плоский формат settings (Xray 26.12.22+)
+    ob["settings"] = flatten_outbound_settings(ob.get("settings", {}))
+
+    # Отключаем mux (не нужен для TProxy). Легаси-поле верхнего уровня
+    # больше не поддерживается: настройка живёт в settings.multiplex.
+    ob.pop("mux", None)
+    if isinstance(ob.get("settings"), dict):
+        multiplex = ob["settings"].get("multiplex")
+        if isinstance(multiplex, dict):
+            multiplex["enabled"] = False
+        else:
+            ob["settings"]["multiplex"] = {"enabled": False}
 
     return ob
 

@@ -126,6 +126,39 @@ def _server_entries(settings: dict) -> list:
     return [e for e in entries if isinstance(e, dict)]
 
 
+def flatten_outbound_settings(settings: dict) -> dict:
+    """
+    Xray 26.12.22+ удалил вложенные settings outbound'ов:
+    VLESS/VMess settings.vnext и Trojan/Shadowsocks settings.servers
+    мигрировали в плоские поля (address, port, id/password, ...).
+    """
+    if not isinstance(settings, dict):
+        return settings
+
+    if isinstance(settings.get("vnext"), list) and settings["vnext"]:
+        first = settings["vnext"][0] or {}
+        users = first.get("users") or [{}]
+        user = users[0] if isinstance(users[0], dict) else {}
+        flat = {"address": first.get("address", ""), "port": first.get("port", 443)}
+        for key, value in user.items():
+            if value not in (None, ""):
+                flat[key] = value
+        for key, value in settings.items():
+            if key not in ("vnext", "servers"):
+                flat.setdefault(key, value)
+        return flat
+
+    if isinstance(settings.get("servers"), list) and settings["servers"]:
+        first = settings["servers"][0] or {}
+        flat = dict(first)
+        for key, value in settings.items():
+            if key not in ("vnext", "servers"):
+                flat.setdefault(key, value)
+        return flat
+
+    return settings
+
+
 def is_placeholder(ob: dict) -> bool:
     """
     Заглушка вместо реального сервера:
@@ -135,6 +168,7 @@ def is_placeholder(ob: dict) -> bool:
     if not isinstance(settings, dict):
         return True
 
+    settings = flatten_outbound_settings(settings)
     entries = _server_entries(settings)
     if not entries:
         return True
@@ -143,6 +177,8 @@ def is_placeholder(ob: dict) -> bool:
         if str(entry.get("address", "")) in PLACEHOLDER_ADDRESSES:
             return True
         if str(entry.get("port", "")) == "1":
+            return True
+        if str(entry.get("id") or entry.get("uuid") or "") == ZERO_UUID:
             return True
         for user in entry.get("users") or []:
             if isinstance(user, dict) and user.get("id") == ZERO_UUID:
@@ -205,6 +241,8 @@ def collect_outbounds(config: dict) -> list:
         if is_placeholder(ob):
             log(f"  → Пропускаем заглушку: {ob.get('tag', '(без тега)')} ({protocol})")
             continue
+
+        ob["settings"] = flatten_outbound_settings(ob.get("settings"))
 
         tag = normalize_tag(ob.get("tag"))
         base_tag = tag

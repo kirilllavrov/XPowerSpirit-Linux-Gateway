@@ -878,15 +878,16 @@ for o in proxies:
     sec = ss.get('security', 'none')
 
     address = port = '-'
-    vnext = (settings.get('vnext') or [{}])[0]
-    if vnext.get('address'):
-        address, port = vnext.get('address'), vnext.get('port', '-')
-    elif settings.get('address'):
+    if settings.get('address'):
         address, port = settings.get('address'), settings.get('port', '-')
     else:
-        servers = (settings.get('servers') or [{}])[0]
-        if servers.get('address'):
-            address, port = servers.get('address'), servers.get('port', '-')
+        vnext = (settings.get('vnext') or [{}])[0]
+        if vnext.get('address'):
+            address, port = vnext.get('address'), vnext.get('port', '-')
+        else:
+            servers = (settings.get('servers') or [{}])[0]
+            if servers.get('address'):
+                address, port = servers.get('address'), servers.get('port', '-')
 
     print('  [%s]  %s' % (tag, proto))
     print('    Адрес:  %s:%s' % (address, port))
